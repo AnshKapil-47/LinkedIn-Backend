@@ -1,0 +1,25 @@
+server:
+  port: 9050
+  servlet.context-path: /uploads
+
+spring:
+  application:
+    name: uploader-service
+
+eureka:
+  client:
+    serviceUrl:
+      defaultZone: http://localhost:8761/eureka/
+    enabled: true
+    register-with-eureka: true
+    fetch-registry: true
+
+  instance:
+    prefer-ip-address: false
+    hostname: localhost
+
+cloudinary:
+  cloud-name: ${CLOUD-NAME}
+  api-key: ${API-KEY}
+  api-secret: ${API-SECRET}
+

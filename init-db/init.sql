@@ -1,0 +1,5 @@
+CREATE DATABASE userDB;
+
+CREATE DATABASE postsDB;
+
+CREATE DATABASE notificationDB;
