@@ -13,7 +13,7 @@ eureka:
     hostname: localhost
 
 jwt:
-  secretKey: asdfuasjf9a8s7fd89ihq34kljruyf98ayshcskdhfioafsuyfdcjha890sduf
+  secretKey: ${JWT_SECRET}
 
 
 spring:

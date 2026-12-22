@@ -19,7 +19,7 @@ eureka:
     hostname: localhost
 
 cloudinary:
-  cloud-name: ${CLOUD-NAME}
-  api-key: ${API-KEY}
-  api-secret: ${API-SECRET}
+  cloud-name: ${CLOUDINARY_CLOUD_NAME}
+  api-key: ${CLOUDINARY_API_KEY}
+  api-secret: ${CLOUDINARY_API_SECRET}
 
