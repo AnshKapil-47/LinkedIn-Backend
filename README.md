@@ -154,7 +154,7 @@ Kafka runs in **KRaft mode** (no ZooKeeper). Message keys are `Long` and values 
 | `post_created_topic` | Posts Service (one event per first-degree connection) | Notification Service | `PostCreated { ownerUserId, postId, userId, content }` | Saves a notification: *"Your connection with ID X has created this post: …"* |
 | `post_liked_topic` | Posts Service (on like) | Notification Service | `PostLiked { postId, ownerUserId, likedByUserId }` | Saves a notification for the post owner: *"User with ID X has liked your post with ID Y"* |
 
-Each consumer uses its application name as the consumer group (`spring.application.name`) with `auto-offset-reset: earliest`. The JSON deserializer only trusts `com.codingshuttle.linkedInProject.*` packages, which is why consumers keep a copy of each event class under the **producer's package name** (for example, `notification-service/.../postsService/event/PostCreated.java`).
+Each consumer uses its application name as the consumer group (`spring.application.name`) with `auto-offset-reset: earliest`. The JSON deserializer only trusts `com.anshkapil.linkedInProject.*` packages, which is why consumers keep a copy of each event class under the **producer's package name** (for example, `notification-service/.../postsService/event/PostCreated.java`).
 
 ---
 
@@ -185,7 +185,7 @@ erDiagram
     NOTIFICATION {
         bigint id PK
         bigint user_id "recipient"
-        varchar message
+        text message
         timestamp created_at
     }
 ```
@@ -205,7 +205,7 @@ Main Cypher queries in `PersonRepository`:
 | Operation | Query idea |
 |---|---|
 | First-degree connections | `MATCH (a:Person)-[:CONNECTED_TO]-(b:Person) WHERE a.userId = $userId RETURN b` |
-| Send request | `CREATE (p1)-[:REQUESTED_TO]->(p2)` |
+| Send request | `MERGE (p1)-[:REQUESTED_TO]->(p2)` |
 | Accept request | Delete the `REQUESTED_TO` edge, then `CREATE (p1)-[:CONNECTED_TO]->(p2)` |
 | Reject request | Delete the `REQUESTED_TO` edge |
 
@@ -362,16 +362,24 @@ docker run -d --name neo4j -p 7474:7474 -p 7687:7687 \
   -e NEO4J_AUTH=neo4j/password neo4j:5.26-community
 ```
 
-### 2. Start the services in this order
+### 2. Choose a JWT secret
 
-Each service has a Maven wrapper. Run each one in its own terminal:
+The User Service signs tokens and the API Gateway verifies them, so both need the **same** `JWT_SECRET`. It must be at least 32 characters long. Generate one and keep it out of Git:
+
+```bash
+openssl rand -hex 32
+```
+
+### 3. Start the services in this order
+
+Each service has a Maven wrapper. Run each one in its own terminal, from the project root:
 
 ```bash
 # 1. Service registry (wait until it is up at http://localhost:8761)
 cd DiscoverServer && ./mvnw spring-boot:run
 
 # 2. Business services
-cd userService && DB_USERNAME=testUser DB_PASSWORD=testPassword ./mvnw spring-boot:run
+cd userService && JWT_SECRET=<your-jwt-secret> DB_USERNAME=testUser DB_PASSWORD=testPassword ./mvnw spring-boot:run
 cd postsService && DB_USERNAME=testUser DB_PASSWORD=testPassword ./mvnw spring-boot:run
 cd notification-service && DB_USERNAME=testUser DB_PASSWORD=testPassword ./mvnw spring-boot:run
 
@@ -379,14 +387,16 @@ cd ConnectionsService && ./mvnw spring-boot:run -Dspring-boot.run.arguments="\
   --spring.neo4j.uri=bolt://localhost:7687 \
   --NEO4J-USERNAME=neo4j --NEO4J-PASSWORD=password"
 
-cd uploader-service && ./mvnw spring-boot:run -Dspring-boot.run.arguments="\
-  --CLOUD-NAME=<your-cloud> --API-KEY=<your-key> --API-SECRET=<your-secret>"
+cd uploader-service && CLOUDINARY_CLOUD_NAME=<your-cloud> CLOUDINARY_API_KEY=<your-key> \
+  CLOUDINARY_API_SECRET=<your-secret> ./mvnw spring-boot:run
 
 # 3. Gateway, started last
-cd APIGateway && ./mvnw spring-boot:run
+cd APIGateway && JWT_SECRET=<your-jwt-secret> ./mvnw spring-boot:run
 ```
 
-> Some placeholders, such as `NEO4J-USERNAME` and `CLOUD-NAME`, contain a hyphen, so most shells cannot set them as environment variables. Pass them as command-line arguments as shown above.
+> `NEO4J-USERNAME` and `NEO4J-PASSWORD` contain a hyphen, so most shells cannot set them as environment variables. Pass them as command-line arguments as shown above.
+>
+> The Connections Service creates a unique constraint on `Person.userId` at startup. If your Neo4j database already has two `Person` nodes with the same `userId`, remove the duplicates first, otherwise the service will not start.
 
 Open the Eureka dashboard at **http://localhost:8761**. All services should be listed there. Then send requests to **http://localhost:8080**.
 
@@ -399,9 +409,8 @@ Open the Eureka dashboard at **http://localhost:8761**. All services should be l
 | `DB_USERNAME`, `DB_PASSWORD` | user, posts, notification | PostgreSQL credentials (`testUser` / `testPassword` with docker-compose) |
 | `DB_SERVER`, `DB_NAME` | user, posts, notification, connections (`k8s` profile) | Database host and name inside the cluster |
 | `NEO4J-USERNAME`, `NEO4J-PASSWORD` | connections | Neo4j credentials |
-| `CLOUD-NAME`, `API-KEY`, `API-SECRET` | uploader | Cloudinary credentials |
-| `gcloud.storage-access-key` | uploader | Google Cloud service-account JSON, needed by the `Storage` bean in `UploaderConfig` |
-| `jwt.secretKey` | user, gateway | HMAC secret. **Must match** in both services |
+| `CLOUDINARY_CLOUD_NAME`, `CLOUDINARY_API_KEY`, `CLOUDINARY_API_SECRET` | uploader | Cloudinary credentials. On Kubernetes they come from the `cloudinary-secret` Secret |
+| `JWT_SECRET` | user, gateway | HMAC secret, at least 32 characters. **Must match** in both services. On Kubernetes both read it from the `jwt-secret` Secret |
 | `SPRING_PROFILES_ACTIVE=k8s` | all | Turns off Eureka, switches to Kubernetes DNS URIs and in-cluster Kafka (`kafka:9092`) |
 | `*_SERVICE_URI` | gateway, posts | Override service URLs. Defaults to Eureka load-balanced `lb://SERVICE-NAME` |
 
@@ -435,6 +444,13 @@ The `k8s/` manifests target **Google Kubernetes Engine**.
 Every Deployment sets CPU and memory requests and limits (for example, 100m/200Mi requested and 200m/400Mi limit for `user-service`) and runs with `SPRING_PROFILES_ACTIVE=k8s`.
 
 ```bash
+# 0. Secrets (create them once, never commit the values)
+kubectl create secret generic jwt-secret --from-literal=JWT_SECRET="$(openssl rand -hex 32)"
+kubectl create secret generic cloudinary-secret \
+  --from-literal=CLOUDINARY_CLOUD_NAME=<your-cloud> \
+  --from-literal=CLOUDINARY_API_KEY=<your-key> \
+  --from-literal=CLOUDINARY_API_SECRET=<your-secret>
+
 # 1. Stateful infrastructure first
 kubectl apply -f k8s/user-db.yml -f k8s/posts-db.yml -f k8s/notification-db.yml \
               -f k8s/connections-db.yml -f k8s/kafka.yml
@@ -466,12 +482,9 @@ kubectl get ingress myingress   # use the ADDRESS column as the base URL
 
 ## Known Gaps and Roadmap
 
-- [ ] **Connection request bug:** `ConnectionsService.sendConnectionRequest` calls `acceptConnectionRequest` in the repository instead of `addConnectionRequest`, so a request links the two users right away without waiting for acceptance.
 - [ ] Add gateway routes for `notification-service` and a read endpoint for a user's notifications.
 - [ ] Add Neo4j to `docker-compose.yml` so local setup is a single command.
-- [ ] The uploader needs `gcloud.storage-access-key` to start, but it is not defined in `application.yaml`. Either add it or remove the unused `Storage` bean.
-- [ ] Move the JWT secret and database passwords into Kubernetes Secrets and environment variables instead of committed YAML.
-- [ ] `getPostById` throws `ResolutionException`. It should throw `ResourceNotFoundException` so the client gets a 404.
+- [ ] Move the database passwords in `k8s/*.yml` into Kubernetes Secrets instead of committed YAML.
 - [ ] Features planned for the graph: mutual connections, 2nd and 3rd-degree suggestions ("People You May Know"), a feed service, comments.
 - [ ] Add resilience (Resilience4j circuit breakers on Feign calls), distributed tracing, and centralized config.
 - [ ] Add integration tests with Testcontainers (PostgreSQL, Kafka, Neo4j).

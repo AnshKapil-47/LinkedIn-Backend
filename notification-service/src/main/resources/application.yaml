@@ -33,7 +33,7 @@ spring:
       key-deserializer: org.apache.kafka.common.serialization.LongDeserializer
       value-deserializer: org.springframework.kafka.support.serializer.JsonDeserializer
       properties:
-        spring.json.trusted.packages: com.codingshuttle.linkedInProject.*
+        spring.json.trusted.packages: com.anshkapil.linkedInProject.*
 
 
 eureka:
